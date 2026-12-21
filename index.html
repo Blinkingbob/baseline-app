@@ -1,3 +1,8 @@
+<title>Baseline</title>
+<link rel="manifest" href="manifest.json"><meta name="theme-color" content="#0E2233">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..900&family=DM+Mono:wght@400;500&display=swap');
@@ -450,6 +455,22 @@ body.tucked .tapopen{display:block}
 @media(max-width:560px){.rrow{grid-template-columns:1.3fr .8fr .8fr .9fr;font-size:.75rem;gap:.25rem .3rem;padding:.5rem .6rem}
   .club-h{padding:.65rem .6rem}.club-f{padding:.5rem .6rem}}
 .hide{display:none!important}
+
+/* ---------- earnings trend ---------- */
+.trend{background:var(--ink-2);border:1px solid rgba(238,243,246,.08);border-radius:14px;
+  padding:.9rem .9rem 1rem;margin:1rem 0}
+.trend-head{display:flex;align-items:center;justify-content:space-between;gap:.5rem;margin-bottom:.6rem;flex-wrap:wrap}
+.trend-ctl{display:flex;gap:.3rem}
+.trend-ctl .tg{font-size:.68rem;padding:.3rem .55rem;border-radius:8px;border:1px solid rgba(238,243,246,.14);
+  background:none;color:var(--muted);cursor:pointer}
+.trend-ctl .tg.on{background:rgba(215,240,75,.12);color:var(--ball);border-color:rgba(215,240,75,.35)}
+.trend-box{position:relative;height:200px}
+.trend-box canvas{width:100%;height:100%;display:block}
+.trend-tip{position:absolute;pointer-events:none;background:#0A1B29;border:1px solid rgba(215,240,75,.4);
+  border-radius:8px;padding:.35rem .55rem;font-family:'DM Mono',monospace;font-size:.68rem;color:var(--line);
+  transform:translate(-50%,-115%);white-space:nowrap;z-index:5}
+.trend-tip b{color:var(--ball)}
+.trend-tip.hide{display:none}
 </style>
 
 <div class="wrap">
@@ -505,6 +526,17 @@ body.tucked .tapopen{display:block}
       <div class="stat"><b id="sRate">—</b><span>Net / hr</span></div>
     </div>
     <div class="payline hide" id="payline"></div>
+    <div class="trend">
+      <div class="trend-head">
+        <span class="eyebrow">Trend</span>
+        <div class="trend-ctl">
+          <button class="tg on" id="trWk">Weekly</button>
+          <button class="tg" id="trMo">Monthly</button>
+          <button class="tg on" id="trSm">Smoothed</button>
+        </div>
+      </div>
+      <div class="trend-box"><canvas id="trendC"></canvas><div class="trend-tip hide" id="trendTip"></div></div>
+    </div>
     <div class="venues" id="venues"></div>
     <div class="log-head"><span class="eyebrow">Log</span><span class="eyebrow" id="allTotal"></span></div>
     <div id="list"></div>
@@ -564,7 +596,7 @@ body.tucked .tapopen{display:block}
 const $=id=>document.getElementById(id);
 const KEY='coaching-log-v3';
 let state={profile:null,sessions:[],mig:[]};
-let tab='today',metric='net',scope=null,drafts=[],editing=null,lastAdd=null,toastT=null;
+let tab='today',metric='net',scope=null,trGran='week',trSmooth=true,_trPts=null,drafts=[],editing=null,lastAdd=null,toastT=null;
 
 /* ============ dates ============ */
 const ymd=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
@@ -618,18 +650,20 @@ const basisOf=s=>{
 
 /* ============ seed + storage ============ */
 const SEED=[
- {id:1,date:'2026-12-01',time:'08:00',venue:'Club A',type:'Private',client:'Sample Client 1',hours:1,bill:'flat',billRate:150,people:1,pay:'pct',payVal:50,note:'Demo row \u00b7 club bills \u0024150, coach keeps 50%'},
- {id:2,date:'2026-12-01',time:'10:00',venue:'Club B',type:'Private',client:'Sample Client 2',hours:1,bill:'flat',billRate:130,people:1,pay:'pct',payVal:70,note:'Demo row \u00b7 70% split'},
+ {id:1,date:'2026-12-01',time:'08:00',venue:'Club A',type:'Private',client:'Sample Client 1',hours:1,bill:'flat',billRate:150,people:1,pay:'pct',payVal:50,note:'Demo row'},
+ {id:2,date:'2026-12-01',time:'10:00',venue:'Club B',type:'Private',client:'Sample Client 2',hours:1,bill:'flat',billRate:130,people:1,pay:'pct',payVal:70,note:'Demo row'},
  {id:3,date:'2026-12-02',time:'09:00',venue:'Club A',type:'Semi-Private',client:'Sample Clients 3 + 4',hours:1.5,bill:'per',billRate:60,people:2,pay:'pct',payVal:50,note:'Billed per person'},
  {id:4,date:'2026-12-03',time:'16:00',venue:'Club A',type:'Clinic',client:'Adult Clinic',hours:1,bill:'none',billRate:0,people:0,pay:'hourly',payVal:65,note:'Paid hourly by club'},
  {id:5,date:'2026-12-04',time:'08:00',venue:'Club C',type:'Private',client:'Sample Client 5',hours:1,bill:'flat',billRate:195,people:1,pay:'flat',payVal:230.10,note:'Coach keeps 100% + 18% gratuity'},
- {id:6,date:'2026-12-05',time:'07:00',venue:'Club B',type:'Private',client:'Sample Client 6',hours:2,bill:'flat',billRate:150,people:1,pay:'pct',payVal:20,note:'Multi-hour demo'}
+ {id:6,date:'2026-12-08',time:'07:00',venue:'Club B',type:'Private',client:'Sample Client 6',hours:2,bill:'flat',billRate:150,people:1,pay:'pct',payVal:20,note:'Multi-hour demo'},
+ {id:7,date:'2026-12-11',time:'09:00',venue:'Club A',type:'Private',client:'Sample Client 7',hours:1,bill:'flat',billRate:150,people:1,pay:'pct',payVal:50,note:'Demo row'},
+ {id:8,date:'2026-12-15',time:'09:00',venue:'Club B',type:'Private',client:'Sample Client 2',hours:1,bill:'flat',billRate:130,people:1,pay:'pct',payVal:70,note:'Demo row'}
 ];
 const ADDS=[
  {key:'demo-add',rows:[
-  {id:7,date:'2026-12-06',time:'09:00',venue:'Club A',type:'Private',client:'Sample Client 7',hours:1,bill:'flat',billRate:150,people:1,pay:'pct',payVal:50,note:'Added via migration'}]},
- {key:'demo-correction',remove:[7],rows:[
-  {id:8,date:'2026-12-06',time:'09:30',venue:'Club A',type:'Private',client:'Sample Client 7',hours:0.5,bill:'flat',billRate:75,people:1,pay:'pct',payVal:50,note:'Correction pattern: remove old id, reissue new id'}]}
+  {id:9,date:'2026-12-18',time:'09:00',venue:'Club A',type:'Private',client:'Sample Client 7',hours:1,bill:'flat',billRate:150,people:1,pay:'pct',payVal:50,note:'Added via migration'}]},
+ {key:'demo-correction',remove:[9],rows:[
+  {id:10,date:'2026-12-18',time:'09:30',venue:'Club A',type:'Private',client:'Sample Client 7',hours:0.5,bill:'flat',billRate:75,people:1,pay:'pct',payVal:50,note:'Correction pattern: remove + reissue'}]}
 ];
 function applyMigrations(list){
   list=list||ADDS;
@@ -1815,6 +1849,74 @@ function weeksAvailable(){
   const min=weekStart(new Date(Math.min(...ds))),max=weekStart(new Date(Math.max(...ds)));
   const out=[];for(let d=new Date(min);d<=max;d.setDate(d.getDate()+7))out.push('W:'+ymd(d));
   return out}
+function trendData(){
+  const now=today0();
+  const sess=state.sessions.filter(s=>s.kind!=='summary'||trGran==='month');
+  const valOf=s=>metric==='hours'?(s.hours||0):metric==='gross'?(billed(s)||0):(netOf(s)||0);
+  const buckets={};
+  for(const s of sess){
+    const k=trGran==='week'?ymd(weekStart(parseYmd(s.date))):mKey(s.date);
+    buckets[k]=(buckets[k]||0)+valOf(s);
+  }
+  const keys=Object.keys(buckets).sort();
+  if(!keys.length)return null;
+  const out=[];
+  if(trGran==='week'){
+    const end=weekStart(now)>parseYmd(keys[keys.length-1])?weekStart(now):parseYmd(keys[keys.length-1]);
+    for(let d=parseYmd(keys[0]);d<=end;d.setDate(d.getDate()+7))
+      out.push({k:ymd(d),v:buckets[ymd(d)]||0});
+  }else{
+    let[y,m]=keys[0].split('-').map(Number);const last=keys[keys.length-1];
+    for(;;){const k=y+'-'+String(m).padStart(2,'0');out.push({k,v:buckets[k]||0});
+      if(k>=last)break;m++;if(m>12){m=1;y++}}
+  }
+  if(trSmooth&&trGran==='week'&&out.length>4)
+    return {pts:out.map((p,i)=>{let t=0,c=0;for(let j=i-2;j<=i+2;j++)if(out[j]){t+=out[j].v;c++}
+      return {k:p.k,v:t/c,raw:p.v}}),smooth:true};
+  return {pts:out.map(p=>({k:p.k,v:p.v,raw:p.v})),smooth:false};
+}
+function renderTrend(){
+  const box=$('trendC');if(!box)return;
+  const d=trendData();
+  $('trWk').classList.toggle('on',trGran==='week');
+  $('trMo').classList.toggle('on',trGran==='month');
+  $('trSm').classList.toggle('on',trSmooth);
+  $('trSm').style.display=trGran==='week'?'':'none';
+  const dpr=window.devicePixelRatio||1,W=box.parentElement.clientWidth,Hh=box.parentElement.clientHeight;
+  box.width=W*dpr;box.height=Hh*dpr;
+  const ctx=box.getContext('2d');ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,W,Hh);
+  if(!d||d.pts.length<2){_trPts=null;ctx.fillStyle='#9DBBD0';ctx.font='12px DM Mono,monospace';
+    ctx.fillText('Not enough weeks logged yet',14,Hh/2);return}
+  const pts=d.pts,padL=44,padR=14,padT=12,padB=22;
+  const max=Math.max(...pts.map(p=>p.v),1)*1.12;
+  const X=i=>padL+(W-padL-padR)*i/(pts.length-1);
+  const Y=v=>padT+(Hh-padT-padB)*(1-v/max);
+  ctx.strokeStyle='rgba(238,243,246,.07)';ctx.fillStyle='#7FA0B6';ctx.font='10px DM Mono,monospace';ctx.lineWidth=1;
+  for(let g=0;g<4;g++){const v=max*g/3,y=Y(v);
+    ctx.beginPath();ctx.moveTo(padL,y);ctx.lineTo(W-padR,y);ctx.stroke();
+    ctx.fillText(metric==='hours'?Math.round(v)+'h':'$'+(v>=1000?(v/1000).toFixed(1)+'k':Math.round(v)),4,y+3)}
+  const step=Math.max(1,Math.round(pts.length/5));
+  ctx.textAlign='center';
+  for(let i=0;i<pts.length;i+=step){const lb=trGran==='week'
+    ?parseYmd(pts[i].k).toLocaleDateString('en-US',{month:'short',day:'numeric'})
+    :mName(pts[i].k).slice(0,3)+' '+pts[i].k.slice(2,4);
+    ctx.fillText(lb,X(i),Hh-6)}
+  ctx.textAlign='left';
+  const line=new Path2D(),area=new Path2D();
+  pts.forEach((p,i)=>{const x=X(i),y=Y(p.v);
+    if(i===0){line.moveTo(x,y);area.moveTo(x,Hh-padB);area.lineTo(x,y)}
+    else{const px=X(i-1),py=Y(pts[i-1].v),mx=(px+x)/2;
+      line.bezierCurveTo(mx,py,mx,y,x,y);area.bezierCurveTo(mx,py,mx,y,x,y)}});
+  area.lineTo(X(pts.length-1),Hh-padB);area.closePath();
+  const grad=ctx.createLinearGradient(0,padT,0,Hh-padB);
+  grad.addColorStop(0,'rgba(215,240,75,.28)');grad.addColorStop(1,'rgba(215,240,75,0)');
+  ctx.fillStyle=grad;ctx.fill(area);
+  ctx.strokeStyle='#D7F04B';ctx.lineWidth=2;ctx.lineJoin='round';ctx.stroke(line);
+  const li=pts.length-1;
+  ctx.beginPath();ctx.arc(X(li),Y(pts[li].v),4,0,7);ctx.fillStyle='#D7F04B';ctx.fill();
+  ctx.beginPath();ctx.arc(X(li),Y(pts[li].v),7,0,7);ctx.strokeStyle='rgba(215,240,75,.35)';ctx.lineWidth=2;ctx.stroke();
+  _trPts={pts,X,Y,W,padL,padR,smooth:d.smooth};
+}
 function renderMoney(){
   const now=today0(),months=monthsAvailable();
   if(scope==null)scope='W:'+ymd(weekStart(now));
@@ -1907,6 +2009,7 @@ function renderMoney(){
   const allH=state.sessions.reduce((t,s)=>t+(s.hours||0),0);
   const allN=state.sessions.reduce((t,s)=>t+(netOf(s)||0),0);
   $('allTotal').textContent=state.sessions.length?`${num(allH)}h · ${usd(allN)} all time`:'';
+  renderTrend();
   const list=$('list');
   if(!rows.length){list.innerHTML='<div class="empty-state">Nothing logged in this period.</div>';return}
   const sorted=[...rows].sort((a,b)=>a.date<b.date?1:a.date>b.date?-1:(a.time||'zz')<(b.time||'zz')?-1:1);
@@ -1980,6 +2083,25 @@ document.body.addEventListener('click',e=>{
 });
 document.querySelectorAll('.toggle .tg').forEach(b=>b.onclick=()=>{
   metric=b.dataset.m;document.querySelectorAll('.toggle .tg').forEach(x=>x.classList.toggle('on',x===b));render()});
+$('trWk').onclick=()=>{trGran='week';renderTrend()};
+$('trMo').onclick=()=>{trGran='month';renderTrend()};
+$('trSm').onclick=()=>{trSmooth=!trSmooth;renderTrend()};
+window.addEventListener('resize',()=>{if(tab==='money')renderTrend()});
+(()=>{const c=$('trendC'),tip=$('trendTip');
+c.addEventListener('pointermove',e=>{
+  if(!_trPts){tip.classList.add('hide');return}
+  const r=c.getBoundingClientRect(),x=e.clientX-r.left;
+  const n=_trPts.pts.length,i=Math.max(0,Math.min(n-1,
+    Math.round((x-_trPts.padL)/((_trPts.W-_trPts.padL-_trPts.padR)/(n-1)))));
+  const p=_trPts.pts[i];
+  const lb=trGran==='week'?'Wk of '+parseYmd(p.k).toLocaleDateString('en-US',{month:'short',day:'numeric'}):mName(p.k);
+  const val=metric==='hours'?num(p.raw)+'h':usd(p.raw);
+  tip.innerHTML=lb+' · <b>'+val+'</b>'+(_trPts.smooth?'<br><span style="color:#7FA0B6">5-wk avg '+(metric==='hours'?num(p.v)+'h':usd(p.v))+'</span>':'');
+  tip.style.left=_trPts.X(i)+'px';tip.style.top=_trPts.Y(p.v)+'px';
+  tip.classList.remove('hide');
+});
+c.addEventListener('pointerleave',()=>tip.classList.add('hide'));
+})();
 $('prevM').onclick=()=>{const l=isW(scope)?weeksAvailable():monthsAvailable(),i=l.indexOf(scope);
   if(i>0){scope=l[i-1];render()}};
 $('nextM').onclick=()=>{const l=isW(scope)?weeksAvailable():monthsAvailable(),i=l.indexOf(scope);
@@ -2052,4 +2174,29 @@ setInterval(()=>{HINTS=hints();hi=(hi+1)%HINTS.length;
   $('hint').innerHTML='Log it or ask it: '+HINTS[hi]},4200);
 
 boot();
+
+/* ---- PWA install ---- */
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+let _ip=null;
+window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();_ip=e;const b=document.getElementById('installBtn');if(b)b.classList.remove('hide')});
+(function(){
+  const standalone=window.matchMedia('(display-mode: standalone)').matches||navigator.standalone;
+  if(standalone)return;
+  const foot=document.querySelector('.foot');if(!foot)return;
+  const b=document.createElement('button');b.id='installBtn';b.textContent='\ud83d\udcf2 Use as app';
+  b.style.cssText='background:#D7F04B;color:#0E2233;border:none;border-radius:9px;padding:.45rem .8rem;font-weight:700;cursor:pointer';
+  const ios=/iphone|ipad|ipod/i.test(navigator.userAgent);
+  if(!ios)b.classList.add('hide');
+  b.onclick=async()=>{
+    if(_ip){_ip.prompt();_ip=null;b.classList.add('hide');return}
+    alert('To install on iPhone: tap the Share button in Safari, then "Add to Home Screen". Baseline will open full-screen like a native app.');
+  };
+  if(ios)b.onclick=()=>{
+    const d=document.createElement('div');
+    d.style.cssText='position:fixed;inset:0;background:rgba(10,20,30,.92);z-index:99;display:flex;align-items:center;justify-content:center;padding:2rem';
+    d.innerHTML='<div style="background:#14304a;border-radius:16px;padding:1.5rem;max-width:320px;color:#EEF3F6;font-size:.95rem;line-height:1.6"><b style="color:#D7F04B">Install Baseline</b><br><br>1. Tap the <b>Share</b> button \u2b06\ufe0e at the bottom of Safari<br>2. Scroll and tap <b>Add to Home Screen</b><br>3. Tap <b>Add</b><br><br>Baseline opens full-screen like a native app, with your data saved on your phone.<br><br><button style="background:#D7F04B;color:#0E2233;border:none;border-radius:9px;padding:.5rem 1rem;font-weight:700;width:100%" onclick="this.closest(\'div\').parentElement.remove()">Got it</button></div>';
+    document.body.appendChild(d);
+  };
+  foot.appendChild(b);
+})();
 </script>
