@@ -1,4 +1,8 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
 <title>Baseline</title>
+<meta name="claude:search" content="Baseline is a coaching business tracker for independent coaches and trainers. You log lessons by typing them like a text message, and it keeps your calendar, earnings, clients, rates and weekly trend chart. Works like a scoreboard-styled personal books app with an assistant chat. Also called the coaching log or lesson tracker.">
 <link rel="manifest" href="manifest.json"><meta name="theme-color" content="#0E2233">
 <link rel="apple-touch-icon" href="icon-192.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -460,19 +464,25 @@ body.tucked .tapopen{display:block}
 .trend{background:var(--ink-2);border:1px solid rgba(238,243,246,.08);border-radius:14px;
   padding:.9rem .9rem 1rem;margin:1rem 0}
 .trend-head{display:flex;align-items:center;justify-content:space-between;gap:.5rem;margin-bottom:.6rem;flex-wrap:wrap}
-.trend-ctl{display:flex;gap:.3rem}
+.trend-ctl{display:flex;flex-wrap:wrap;gap:.3rem;row-gap:.35rem;justify-content:flex-end}
 .trend-ctl .tg{font-size:.68rem;padding:.3rem .55rem;border-radius:8px;border:1px solid rgba(238,243,246,.14);
   background:none;color:var(--muted);cursor:pointer}
 .trend-ctl .tg.on{background:rgba(215,240,75,.12);color:var(--ball);border-color:rgba(215,240,75,.35)}
-.trend-box{position:relative;height:200px}
+.trend-box{position:relative;height:240px}
 .trend-box canvas{width:100%;height:100%;display:block}
 .trend-tip{position:absolute;pointer-events:none;background:#0A1B29;border:1px solid rgba(215,240,75,.4);
   border-radius:8px;padding:.35rem .55rem;font-family:'DM Mono',monospace;font-size:.68rem;color:var(--line);
   transform:translate(-50%,-115%);white-space:nowrap;z-index:5}
 .trend-tip b{color:var(--ball)}
 .trend-tip.hide{display:none}
+.trend-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:.7rem}
+.tchip{font:600 .72rem/1 Archivo,ui-sans-serif,sans-serif;letter-spacing:.03em;display:inline-flex;align-items:center;gap:7px;padding:7px 10px;border:1px solid rgba(238,243,246,.18);border-radius:3px;background:transparent;color:#EEF3F6;cursor:pointer}
+.tchip .dot{width:14px;height:0;border-top:3px solid var(--c)}
+.tchip[aria-pressed="false"]{color:#9DBBD0;opacity:.5}
 </style>
 
+</head>
+<body>
 <div class="wrap">
   <div class="mast">
     <div class="logo" style="flex:1">BASE<b>LINE</b><em id="todayDate"></em></div>
@@ -530,12 +540,17 @@ body.tucked .tapopen{display:block}
       <div class="trend-head">
         <span class="eyebrow">Trend</span>
         <div class="trend-ctl">
+          <button class="tg on" id="trM_net">Earned</button>
+          <button class="tg" id="trM_gross">Billed</button>
+          <button class="tg" id="trM_hours">Hours</button>
+          <span style="width:8px"></span>
           <button class="tg on" id="trWk">Weekly</button>
           <button class="tg" id="trMo">Monthly</button>
           <button class="tg on" id="trSm">Smoothed</button>
         </div>
       </div>
-      <div class="trend-box"><canvas id="trendC"></canvas><div class="trend-tip hide" id="trendTip"></div></div>
+      <div class="trend-box"><canvas id="trendC"></canvas></div>
+      <div class="trend-chips" id="trChips"></div>
     </div>
     <div class="venues" id="venues"></div>
     <div class="log-head"><span class="eyebrow">Log</span><span class="eyebrow" id="allTotal"></span></div>
@@ -592,11 +607,12 @@ body.tucked .tapopen{display:block}
 <div class="sheet" id="sheet"></div>
 <div class="toast" id="toast"><span id="toastMsg"></span><button id="toastAct">Undo</button></div>
 
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 <script>
 const $=id=>document.getElementById(id);
 const KEY='coaching-log-v3';
 let state={profile:null,sessions:[],mig:[]};
-let tab='today',metric='net',scope=null,trGran='week',trSmooth=true,_trPts=null,drafts=[],editing=null,lastAdd=null,toastT=null;
+let tab='today',metric='net',scope=null,trGran='week',trSmooth=true,trMetric='net',trShow={},trChart=null,drafts=[],editing=null,lastAdd=null,toastT=null;
 
 /* ============ dates ============ */
 const ymd=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
@@ -694,10 +710,12 @@ async function sset(k,v){
   if(hasCS){try{await window.storage.set(k,j,false);ok=true}catch(e){}}
   try{await LS.set(k,j);ok=true}catch(e){}
   $('saveState').textContent=ok?'Saved on this device':'Not saving \u2014 on screen only';
+  cloudSet(k,v).then(cs=>{if(cs)$('saveState').textContent='Synced to your Claude account'});
   return ok;
 }
 async function persist(){
   if(!state.profile||!state.profile.email)return;
+  state.savedAt=Date.now();
   await sset(pkey(state.profile.email),state);
   await sset('baseline:last',{email:state.profile.email});
 }
@@ -712,6 +730,73 @@ function ownerBook(){
     sessions:[],mig:[]};
 }
 async function sdel(k){if(hasCS){try{await window.storage.delete(k,false)}catch(e){}}await LS.delete(k)}
+/* ---- Claude platform: account, cloud book, assistant ---- */
+let CDB=null,CUID=null,CSAMPLE=null;
+const ckey=k=>k.replace(/[^a-zA-Z0-9_-]/g,'_');
+async function cloudGet(k){
+  if(!CDB||!CUID)return null;
+  try{const sn=await CDB.collection('data/users/'+CUID).doc(ckey(k)).get();
+    if(sn&&sn.exists){const d=sn.data();if(d&&d.j)return JSON.parse(d.j)}}catch(e){}
+  return null;
+}
+async function cloudSet(k,v){
+  if(!CDB||!CUID)return false;
+  try{await CDB.collection('data/users/'+CUID).doc(ckey(k)).set({j:JSON.stringify(v),t:Date.now()});return true}
+  catch(e){return false}
+}
+async function askClaudeRaw(sys,msgs,maxTokens){
+  if(CSAMPLE){
+    const imgs=[];
+    const conv=msgs.map(m=>{
+      let c=m.content;
+      if(Array.isArray(c)){
+        let t='';
+        for(const part of c){
+          if(part.type==='text')t+=part.text;
+          else if(part.type==='image'&&part.source&&part.source.data){
+            try{const bin=atob(part.source.data);const u8=new Uint8Array(bin.length);
+              for(let i=0;i<bin.length;i++)u8[i]=bin.charCodeAt(i);
+              imgs.push(new Blob([u8],{type:part.source.media_type||'image/jpeg'}))}catch(e){}
+          }
+        }
+        c=t;
+      }
+      return{role:m.role,content:String(c)};
+    });
+    if(sys){const i=conv.findIndex(m=>m.role==='user');
+      if(i>=0)conv[i]={role:'user',content:sys+'\n\n-----\n\n'+conv[i].content}}
+    const opts={cache:false};
+    if(imgs.length){try{const lim=await CSAMPLE.limits();if(lim&&lim.images)opts.images=imgs}catch(e){}}
+    const r=await CSAMPLE(conv,opts);
+    return r.text||'';
+  }
+  const body={model:'claude-sonnet-4-6',max_tokens:maxTokens||1200,messages:msgs};
+  if(sys)body.system=sys;
+  const r=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  if(!r.ok)throw new Error('api');
+  const d=await r.json();
+  return d.content.filter(b=>b.type==='text').map(b=>b.text).join('');
+}
+(async()=>{
+  try{
+    if(!(window.claude&&window.claude.use))return;
+    const[db,user,sample]=await Promise.all([claude.use('db'),claude.use('user'),claude.use('sample')]);
+    CSAMPLE=sample;
+    if(db&&user){
+      CUID=await user.id();CDB=db;
+      const last=await cloudGet('baseline:last');
+      if(last&&last.email){
+        const p=await cloudGet(pkey(last.email));
+        if(p&&p.profile){
+          const lp=await sget(pkey(last.email));
+          if(!lp||(p.savedAt||0)>(lp.savedAt||0))openBook(p);
+        }
+      }else if(state&&state.profile&&state.profile.email){persist()}
+      const el=$('saveState');if(el)el.textContent='Synced to your Claude account';
+    }
+  }catch(e){}
+})();
 function openBook(p){
   state=p;
   if(isOwner(p.profile&&p.profile.email)){
@@ -1123,12 +1208,7 @@ Reply with JSON ONLY, no markdown fences:
 
 HIS BOOK: ${bookBrief()}`;
   const msgs=[...convo.slice(-8),{role:'user',content:msg}];
-  const r=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',
-    headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({model:'claude-sonnet-4-6',max_tokens:1200,system:sys,messages:msgs})});
-  if(!r.ok)throw new Error('api');
-  const d=await r.json();
-  let txt=d.content.filter(b=>b.type==='text').map(b=>b.text).join('').replace(/```json|```/g,'').trim();
+  let txt=(await askClaudeRaw(sys,msgs,1200)).replace(/```json|```/g,'').trim();
   txt=txt.slice(txt.indexOf('{'),txt.lastIndexOf('}')+1);
   const out=JSON.parse(txt);
   convo.push({role:'user',content:msg},{role:'assistant',content:txt});
@@ -1164,12 +1244,7 @@ Each record: {"date":"YYYY-MM-DD","time":"HH:MM" or "","venue":"club name","type
 Rules: liveball/clinic/group/drills => type Liveball. "people" only for Liveball; null if headcount unstated. "rate" = what the lesson bills, only if a figure is stated or known. Bare times: 7-11 means am, 12-6 means pm. Default hours 1. Return one object per lesson. Weekday names mean the next such day from today.`;
 }
 async function callClaude(content){
-  const r=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',
-    headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({model:'claude-sonnet-4-6',max_tokens:1500,messages:[{role:'user',content}]})});
-  if(!r.ok)throw new Error('api');
-  const data=await r.json();
-  const txt=data.content.filter(b=>b.type==='text').map(b=>b.text).join('').replace(/```json|```/g,'').trim();
+  const txt=(await askClaudeRaw('',[{role:'user',content}],1500)).replace(/```json|```/g,'').trim();
   const arr=JSON.parse(txt.slice(txt.indexOf('['),txt.lastIndexOf(']')+1));
   if(!Array.isArray(arr)||!arr.length)throw new Error('empty');
   return arr.map(o=>({
@@ -1849,73 +1924,79 @@ function weeksAvailable(){
   const min=weekStart(new Date(Math.min(...ds))),max=weekStart(new Date(Math.max(...ds)));
   const out=[];for(let d=new Date(min);d<=max;d.setDate(d.getDate()+7))out.push('W:'+ymd(d));
   return out}
-function trendData(){
-  const now=today0();
+const TRC=['#7FB4D9','#E8B96B','#F1866B','#8ED98C','#C9A8E8','#9DBBD0'];
+function trendSeries(){
   const sess=state.sessions.filter(s=>s.kind!=='summary'||trGran==='month');
-  const valOf=s=>metric==='hours'?(s.hours||0):metric==='gross'?(billed(s)||0):(netOf(s)||0);
-  const buckets={};
+  const valOf=s=>trMetric==='hours'?(s.hours||0):trMetric==='gross'?(billed(s)||0):(netOf(s)||0);
+  const perV={},tot={},vSum={};
   for(const s of sess){
     const k=trGran==='week'?ymd(weekStart(parseYmd(s.date))):mKey(s.date);
-    buckets[k]=(buckets[k]||0)+valOf(s);
+    const v=valOf(s),ven=s.venue||'Other';
+    tot[k]=(tot[k]||0)+v;
+    (perV[ven]=perV[ven]||{})[k]=(perV[ven][k]||0)+v;
+    vSum[ven]=(vSum[ven]||0)+v;
   }
-  const keys=Object.keys(buckets).sort();
-  if(!keys.length)return null;
-  const out=[];
+  const keys=Object.keys(tot).sort();
+  if(keys.length<2)return null;
+  const axis=[];
   if(trGran==='week'){
-    const end=weekStart(now)>parseYmd(keys[keys.length-1])?weekStart(now):parseYmd(keys[keys.length-1]);
-    for(let d=parseYmd(keys[0]);d<=end;d.setDate(d.getDate()+7))
-      out.push({k:ymd(d),v:buckets[ymd(d)]||0});
+    for(let d=parseYmd(keys[0]),last=parseYmd(keys[keys.length-1]);d<=last;d.setDate(d.getDate()+7))axis.push(ymd(d));
   }else{
     let[y,m]=keys[0].split('-').map(Number);const last=keys[keys.length-1];
-    for(;;){const k=y+'-'+String(m).padStart(2,'0');out.push({k,v:buckets[k]||0});
-      if(k>=last)break;m++;if(m>12){m=1;y++}}
+    for(;;){const k=y+'-'+String(m).padStart(2,'0');axis.push(k);if(k>=last)break;m++;if(m>12){m=1;y++}}
   }
-  if(trSmooth&&trGran==='week'&&out.length>4)
-    return {pts:out.map((p,i)=>{let t=0,c=0;for(let j=i-2;j<=i+2;j++)if(out[j]){t+=out[j].v;c++}
-      return {k:p.k,v:t/c,raw:p.v}}),smooth:true};
-  return {pts:out.map(p=>({k:p.k,v:p.v,raw:p.v})),smooth:false};
+  const vAll=Object.keys(vSum).sort((a,b)=>vSum[b]-vSum[a]);
+  const top=vAll.slice(0,5),rest=vAll.slice(5);
+  const sm=a=>trSmooth&&trGran==='week'&&a.length>4?a.map((_,i)=>{let t=0,c=0;for(let j=i-2;j<=i+2;j++)if(a[j]!=null){t+=a[j];c++}return t/c}):a;
+  const out=[{key:'__total',label:'Total',color:'#D7F04B',width:2.5,data:sm(axis.map(k=>tot[k]||0))}];
+  top.forEach((ven,i)=>out.push({key:ven,label:ven,color:TRC[i%TRC.length],width:1.8,data:sm(axis.map(k=>(perV[ven]&&perV[ven][k])||0))}));
+  if(rest.length){
+    const o={};rest.forEach(ven=>{for(const k in perV[ven])o[k]=(o[k]||0)+perV[ven][k]});
+    out.push({key:'__rest',label:'Other',color:'#9DBBD0',width:1.8,data:sm(axis.map(k=>o[k]||0))});
+  }
+  return {axis,series:out};
 }
 function renderTrend(){
   const box=$('trendC');if(!box)return;
-  const d=trendData();
   $('trWk').classList.toggle('on',trGran==='week');
   $('trMo').classList.toggle('on',trGran==='month');
   $('trSm').classList.toggle('on',trSmooth);
   $('trSm').style.display=trGran==='week'?'':'none';
-  const dpr=window.devicePixelRatio||1,W=box.parentElement.clientWidth,Hh=box.parentElement.clientHeight;
-  box.width=W*dpr;box.height=Hh*dpr;
-  const ctx=box.getContext('2d');ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,W,Hh);
-  if(!d||d.pts.length<2){_trPts=null;ctx.fillStyle='#9DBBD0';ctx.font='12px DM Mono,monospace';
-    ctx.fillText('Not enough weeks logged yet',14,Hh/2);return}
-  const pts=d.pts,padL=44,padR=14,padT=12,padB=22;
-  const max=Math.max(...pts.map(p=>p.v),1)*1.12;
-  const X=i=>padL+(W-padL-padR)*i/(pts.length-1);
-  const Y=v=>padT+(Hh-padT-padB)*(1-v/max);
-  ctx.strokeStyle='rgba(238,243,246,.07)';ctx.fillStyle='#7FA0B6';ctx.font='10px DM Mono,monospace';ctx.lineWidth=1;
-  for(let g=0;g<4;g++){const v=max*g/3,y=Y(v);
-    ctx.beginPath();ctx.moveTo(padL,y);ctx.lineTo(W-padR,y);ctx.stroke();
-    ctx.fillText(metric==='hours'?Math.round(v)+'h':'$'+(v>=1000?(v/1000).toFixed(1)+'k':Math.round(v)),4,y+3)}
-  const step=Math.max(1,Math.round(pts.length/5));
-  ctx.textAlign='center';
-  for(let i=0;i<pts.length;i+=step){const lb=trGran==='week'
-    ?parseYmd(pts[i].k).toLocaleDateString('en-US',{month:'short',day:'numeric'})
-    :mName(pts[i].k).slice(0,3)+' '+pts[i].k.slice(2,4);
-    ctx.fillText(lb,X(i),Hh-6)}
-  ctx.textAlign='left';
-  const line=new Path2D(),area=new Path2D();
-  pts.forEach((p,i)=>{const x=X(i),y=Y(p.v);
-    if(i===0){line.moveTo(x,y);area.moveTo(x,Hh-padB);area.lineTo(x,y)}
-    else{const px=X(i-1),py=Y(pts[i-1].v),mx=(px+x)/2;
-      line.bezierCurveTo(mx,py,mx,y,x,y);area.bezierCurveTo(mx,py,mx,y,x,y)}});
-  area.lineTo(X(pts.length-1),Hh-padB);area.closePath();
-  const grad=ctx.createLinearGradient(0,padT,0,Hh-padB);
-  grad.addColorStop(0,'rgba(215,240,75,.28)');grad.addColorStop(1,'rgba(215,240,75,0)');
-  ctx.fillStyle=grad;ctx.fill(area);
-  ctx.strokeStyle='#D7F04B';ctx.lineWidth=2;ctx.lineJoin='round';ctx.stroke(line);
-  const li=pts.length-1;
-  ctx.beginPath();ctx.arc(X(li),Y(pts[li].v),4,0,7);ctx.fillStyle='#D7F04B';ctx.fill();
-  ctx.beginPath();ctx.arc(X(li),Y(pts[li].v),7,0,7);ctx.strokeStyle='rgba(215,240,75,.35)';ctx.lineWidth=2;ctx.stroke();
-  _trPts={pts,X,Y,W,padL,padR,smooth:d.smooth};
+  ['net','gross','hours'].forEach(m=>{const b=$('trM_'+m);if(b)b.classList.toggle('on',trMetric===m)});
+  const d=trendSeries(),chips=$('trChips');
+  if(!d){if(trChart){trChart.destroy();trChart=null}if(chips)chips.innerHTML='';
+    const x=box.getContext('2d');box.width=box.clientWidth||300;box.height=box.clientHeight||240;
+    x.fillStyle='#9DBBD0';x.font='12px DM Mono,monospace';x.fillText('Not enough logged yet to draw a trend',16,30);return}
+  if(chips){chips.innerHTML='';d.series.forEach(s=>{
+    const on=trShow[s.key]!==false;
+    const b=document.createElement('button');b.type='button';b.className='tchip';
+    b.setAttribute('aria-pressed',String(on));b.style.setProperty('--c',s.color);
+    b.innerHTML='<span class="dot"></span>'+esc(s.label);
+    b.onclick=()=>{trShow[s.key]=!on;renderTrend()};
+    chips.appendChild(b);});}
+  if(!window.Chart){const x=box.getContext('2d');x.clearRect(0,0,box.width,box.height);x.fillStyle='#9DBBD0';x.font='12px DM Mono,monospace';x.fillText('Chart needs an internet connection',16,30);return}
+  const money=trMetric!=='hours';
+  const mShort=k=>{const[y,m]=k.split('-').map(Number);return new Date(y,m-1,1).toLocaleDateString('en-US',{month:'short'})+(m===1?' \u2019'+String(y).slice(2):'')};
+  const labels=d.axis.map(k=>trGran==='week'?parseYmd(k).toLocaleDateString('en-US',{month:'short',day:'numeric'}):mShort(k));
+  const ds=d.series.map(s=>({label:s.label,data:s.data,hidden:trShow[s.key]===false,
+    borderColor:s.color,backgroundColor:s.color,borderWidth:s.width,
+    pointRadius:0,pointHoverRadius:4,tension:.25}));
+  const opts={responsive:true,maintainAspectRatio:false,animation:{duration:250},
+    interaction:{mode:'index',intersect:false},
+    plugins:{legend:{display:false},tooltip:{
+      backgroundColor:'#EAF2F7',titleColor:'#0E2233',bodyColor:'#0E2233',borderWidth:0,padding:10,
+      titleFont:{family:'Archivo',weight:'600'},bodyFont:{family:'DM Mono'},
+      callbacks:{
+        title:it=>!it.length?'':(trGran==='week'?'Wk of '+it[0].label:it[0].label),
+        label:c=>c.raw==null?null:' '+c.dataset.label+': '+(money?usd(c.raw):num(c.raw)+'h')}}},
+    scales:{
+      x:{grid:{display:false},border:{color:'rgba(238,243,246,.18)'},
+         ticks:{color:'#9DBBD0',font:{family:'Archivo',size:11},maxTicksLimit:8,maxRotation:0}},
+      y:{beginAtZero:true,grid:{color:'rgba(238,243,246,.08)'},border:{display:false},
+         ticks:{color:'#9DBBD0',font:{family:'DM Mono',size:10},maxTicksLimit:6,
+           callback:v=>money?(v>=1000?'$'+(v/1000)+'k':'$'+v):v}}}};
+  if(trChart){trChart.data.labels=labels;trChart.data.datasets=ds;trChart.options=opts;trChart.update()}
+  else trChart=new Chart(box,{type:'line',data:{labels,datasets:ds},options:opts});
 }
 function renderMoney(){
   const now=today0(),months=monthsAvailable();
@@ -2086,22 +2167,9 @@ document.querySelectorAll('.toggle .tg').forEach(b=>b.onclick=()=>{
 $('trWk').onclick=()=>{trGran='week';renderTrend()};
 $('trMo').onclick=()=>{trGran='month';renderTrend()};
 $('trSm').onclick=()=>{trSmooth=!trSmooth;renderTrend()};
+['net','gross','hours'].forEach(m=>{const b=$('trM_'+m);if(b)b.onclick=()=>{trMetric=m;renderTrend()}});
 window.addEventListener('resize',()=>{if(tab==='money')renderTrend()});
-(()=>{const c=$('trendC'),tip=$('trendTip');
-c.addEventListener('pointermove',e=>{
-  if(!_trPts){tip.classList.add('hide');return}
-  const r=c.getBoundingClientRect(),x=e.clientX-r.left;
-  const n=_trPts.pts.length,i=Math.max(0,Math.min(n-1,
-    Math.round((x-_trPts.padL)/((_trPts.W-_trPts.padL-_trPts.padR)/(n-1)))));
-  const p=_trPts.pts[i];
-  const lb=trGran==='week'?'Wk of '+parseYmd(p.k).toLocaleDateString('en-US',{month:'short',day:'numeric'}):mName(p.k);
-  const val=metric==='hours'?num(p.raw)+'h':usd(p.raw);
-  tip.innerHTML=lb+' · <b>'+val+'</b>'+(_trPts.smooth?'<br><span style="color:#7FA0B6">5-wk avg '+(metric==='hours'?num(p.v)+'h':usd(p.v))+'</span>':'');
-  tip.style.left=_trPts.X(i)+'px';tip.style.top=_trPts.Y(p.v)+'px';
-  tip.classList.remove('hide');
-});
-c.addEventListener('pointerleave',()=>tip.classList.add('hide'));
-})();
+
 $('prevM').onclick=()=>{const l=isW(scope)?weeksAvailable():monthsAvailable(),i=l.indexOf(scope);
   if(i>0){scope=l[i-1];render()}};
 $('nextM').onclick=()=>{const l=isW(scope)?weeksAvailable():monthsAvailable(),i=l.indexOf(scope);
@@ -2200,3 +2268,6 @@ window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();_ip=e;const
   foot.appendChild(b);
 })();
 </script>
+
+</body>
+</html>
